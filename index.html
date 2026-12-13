@@ -1,0 +1,295 @@
+<!DOCTYPE html>
+<html lang="zh-Hant"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>A* 尋路視覺化 Pathfinding Visualizer</title>
+<style>
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,"Noto Sans TC",sans-serif;background:#0b0f1a;color:#e8ecf6}
+header{padding:20px 16px 4px;max-width:1100px;margin:auto}h1{margin:0;font-size:clamp(24px,5vw,38px)}
+.sub{color:#9aa7c2;margin:6px 0 14px;line-height:1.6}main{max-width:1100px;margin:auto;padding:0 16px 24px;display:grid;gap:14px}
+.card{background:#131a2c;border:1px solid #263352;border-radius:16px;padding:16px}
+canvas{width:100%;height:auto;display:block;border-radius:12px;background:#0d1322;touch-action:none;cursor:crosshair}
+.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:8px 0}
+button,select{background:#1d2947;color:#e8ecf6;border:1px solid #34497a;border-radius:10px;padding:9px 13px;cursor:pointer;font-size:15px}
+button.on{background:#f5a623;color:#1a1200;font-weight:700}button.primary{background:#2fbf9b;color:#04231b;font-weight:700;border-color:#2fbf9b}
+input[type=range]{accent-color:#f5a623}label{color:#b9c4dd;font-size:14px;display:flex;gap:6px;align-items:center}
+.legend{font-size:13px;color:#9aa7c2;line-height:1.7}.val{color:#ffd166;font-weight:700}
+table{width:100%;border-collapse:collapse;font-size:14px}th,td{padding:8px 6px;text-align:right;border-bottom:1px solid #263352}
+th:first-child,td:first-child{text-align:left}th{color:#9aa7c2}.win{color:#2fbf9b;font-weight:700}
+footer{max-width:1100px;margin:auto;padding:0 16px 32px;color:#7d8aa8;font-size:13px;line-height:1.7}h2{margin:0 0 10px;font-size:18px}
+#status{font-weight:700;color:#ffd166;min-height:1.4em}
+</style></head><body>
+<header><h1>🗺️ A* 尋路視覺化</h1>
+<p class="sub">在格子上畫牆、放加權地形、拖曳起訖點，看 A*、Dijkstra、BFS、DFS 如何一步步探索——或開「競賽模式」讓四種演算法同場較量。</p></header>
+<main>
+<section class="card">
+<div class="row"><span class="legend">工具：</span><span id="toolRow" class="row" style="margin:0"></span></div>
+<div class="row"><span class="legend">演算法：</span><span id="algoRow" class="row" style="margin:0"></span>
+<label><input type="checkbox" id="chkDiag"> 允許斜向移動</label>
+<label>速度 <input id="rngSpeed" type="range" min="1" max="60" value="18"><span class="val" id="vSpeed">18</span></label></div>
+<div class="row">
+<button id="btnRun" class="primary">▶ 開始尋路</button>
+<button id="btnRace">🏁 競賽模式（四演算法）</button>
+<button id="btnMaze">🧱 遞迴分割迷宮</button>
+<button id="btnRandom">🎲 隨機障礙</button>
+<button id="btnClearPath">清除路徑</button>
+<button id="btnClear">全部清除</button></div>
+<p id="status">畫些牆，然後按「開始尋路」。</p>
+<canvas id="board" width="1000" height="600"></canvas>
+<p class="legend">🟢 起點　🔴 終點　⬛ 牆　🟤 加權地形（通過成本 ×5）　🟦 已探索　🟨 最終路徑。直接拖曳起點／終點也可以移動它們。</p>
+</section>
+<section class="card"><h2>競賽結果</h2>
+<table><thead><tr><th>演算法</th><th>探索格數</th><th>路徑格數</th><th>路徑成本</th><th>耗時 (ms)</th><th>找到路徑</th></tr></thead>
+<tbody id="raceBody"><tr><td colspan="6" style="text-align:left;color:#9aa7c2">尚未競賽 — 按「🏁 競賽模式」在目前地圖上同時跑四種演算法。</td></tr></tbody></table>
+<p class="legend">A* 用啟發函數（曼哈頓／八方向距離）朝目標探索，通常探索最少格；Dijkstra 保證最短成本但四面擴散；BFS 只保證步數最少（加權地形下未必最便宜）；DFS 一路鑽到底，快但路徑常很繞。</p></section>
+</main>
+<footer>免責聲明：本網站為非營利教育／資訊用途的互動示範，所有運算皆在本機瀏覽器執行、不上傳任何資料；結果僅供學習參考。</footer>
+<script>
+'use strict';
+function mulberry32(seed){let a=seed>>>0;return function(){a|=0;a=a+0x6D2B79F5|0;let t=Math.imul(a^a>>>15,1|a);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296;};}
+const ROWS=24,COLS=40,WEIGHT_COST=5;
+const CELL={EMPTY:0,WALL:1,WEIGHT:2};
+function createGrid(rows,cols){return{rows:rows||ROWS,cols:cols||COLS,cells:new Uint8Array((rows||ROWS)*(cols||COLS))};}
+const idx=(g,r,c)=>r*g.cols+c;
+const inBounds=(g,r,c)=>r>=0&&r<g.rows&&c>=0&&c<g.cols;
+function neighbors(g,r,c,diagonal){
+ const out=[];const dirs=[[-1,0],[1,0],[0,-1],[0,1]];
+ if(diagonal)dirs.push([-1,-1],[-1,1],[1,-1],[1,1]);
+ for(const[dr,dc]of dirs){const nr=r+dr,nc=c+dc;
+  if(!inBounds(g,nr,nc)||g.cells[idx(g,nr,nc)]===CELL.WALL)continue;
+  if(dr&&dc){ // no corner cutting through walls
+   if(g.cells[idx(g,r+dr,c)]===CELL.WALL||g.cells[idx(g,r,c+dc)]===CELL.WALL)continue;}
+  const base=(dr&&dc)?Math.SQRT2:1;
+  const cost=base*(g.cells[idx(g,nr,nc)]===CELL.WEIGHT?WEIGHT_COST:1);
+  out.push({r:nr,c:nc,cost});}
+ return out;
+}
+function heuristic(r,c,goal,diagonal){
+ const dr=Math.abs(r-goal.r),dc=Math.abs(c-goal.c);
+ return diagonal?Math.max(dr,dc)+(Math.SQRT2-1)*Math.min(dr,dc):dr+dc; // octile / manhattan
+}
+/* binary min-heap keyed by priority */
+function makeHeap(){const a=[];
+ return{size:()=>a.length,
+  push(item,p){a.push({item,p});let i=a.length-1;
+   while(i>0){const par=(i-1)>>1;if(a[par].p<=a[i].p)break;[a[par],a[i]]=[a[i],a[par]];i=par;}},
+  pop(){const top=a[0],last=a.pop();
+   if(a.length){a[0]=last;let i=0;for(;;){let l=2*i+1,r=l+1,m=i;
+    if(l<a.length&&a[l].p<a[m].p)m=l;if(r<a.length&&a[r].p<a[m].p)m=r;
+    if(m===i)break;[a[m],a[i]]=[a[i],a[m]];i=m;}}
+   return top?top.item:undefined;}};}
+function reconstruct(came,goalKey,cols){
+ const path=[];let k=goalKey;
+ while(k!==undefined&&k!==null){path.push({r:Math.floor(k/cols),c:k%cols});k=came.get(k);}
+ return path.reverse();
+}
+function pathCost(g,path,diagonal){
+ let cost=0;for(let i=1;i<path.length;i++){
+  const dr=Math.abs(path[i].r-path[i-1].r),dc=Math.abs(path[i].c-path[i-1].c);
+  cost+=((dr&&dc)?Math.SQRT2:1)*(g.cells[idx(g,path[i].r,path[i].c)]===CELL.WEIGHT?WEIGHT_COST:1);}
+ return cost;
+}
+/* unified search: mode astar|dijkstra|bfs|dfs. Returns visited order + path. */
+function runAlgorithm(name,g,start,goal,opts){
+ opts=opts||{};const diagonal=!!opts.diagonal;
+ const t0=(typeof performance!=='undefined'?performance.now():Date.now());
+ const startKey=idx(g,start.r,start.c),goalKey=idx(g,goal.r,goal.c);
+ const came=new Map([[startKey,null]]);const visited=[];const closed=new Set();
+ let found=false;
+ if(name==='bfs'||name==='dfs'){
+  const frontier=[startKey];const seen=new Set([startKey]);
+  while(frontier.length){
+   const k=name==='bfs'?frontier.shift():frontier.pop();
+   if(closed.has(k))continue;closed.add(k);
+   const r=Math.floor(k/g.cols),c=k%g.cols;visited.push({r,c});
+   if(k===goalKey){found=true;break;}
+   for(const nb of neighbors(g,r,c,diagonal)){const nk=idx(g,nb.r,nb.c);
+    if(!seen.has(nk)){seen.add(nk);came.set(nk,k);frontier.push(nk);}}}
+ }else{ // astar / dijkstra with heap
+  const gScore=new Map([[startKey,0]]);const heap=makeHeap();
+  heap.push(startKey,name==='astar'?heuristic(start.r,start.c,goal,diagonal):0);
+  while(heap.size()){
+   const k=heap.pop();if(closed.has(k))continue;closed.add(k);
+   const r=Math.floor(k/g.cols),c=k%g.cols;visited.push({r,c});
+   if(k===goalKey){found=true;break;}
+   for(const nb of neighbors(g,r,c,diagonal)){const nk=idx(g,nb.r,nb.c);
+    const tentative=gScore.get(k)+nb.cost;
+    if(tentative<(gScore.get(nk)===undefined?Infinity:gScore.get(nk))){
+     gScore.set(nk,tentative);came.set(nk,k);
+     heap.push(nk,tentative+(name==='astar'?heuristic(nb.r,nb.c,goal,diagonal):0));}}}
+ }
+ const path=found?reconstruct(came,goalKey,g.cols):[];
+ const t1=(typeof performance!=='undefined'?performance.now():Date.now());
+ return{algorithm:name,visited,path,found,visitedCount:visited.length,
+  pathLength:path.length,cost:path.length?pathCost(g,path,diagonal):Infinity,timeMs:t1-t0};
+}
+const ALGORITHMS=['astar','dijkstra','bfs','dfs'];
+const ALGO_LABEL={astar:'A*',dijkstra:'Dijkstra',bfs:'BFS 廣度優先',dfs:'DFS 深度優先'};
+function race(g,start,goal,opts){return ALGORITHMS.map(a=>runAlgorithm(a,g,start,goal,opts));}
+/* recursive division maze: walls with a passage each -> always solvable region-wise */
+function generateMaze(g,start,goal,rng){
+ g.cells.fill(CELL.EMPTY);rng=rng||Math.random;
+ function divide(r1,c1,r2,c2){
+  const h=r2-r1+1,w=c2-c1+1;if(h<3||w<3)return;
+  const horizontal=h>w||(h===w&&rng()<0.5);
+  if(horizontal){const wr=r1+1+Math.floor(rng()*(h-2));const gap=c1+Math.floor(rng()*w);
+   for(let c=c1;c<=c2;c++)if(c!==gap)g.cells[idx(g,wr,c)]=CELL.WALL;
+   divide(r1,c1,wr-1,c2);divide(wr+1,c1,r2,c2);}
+  else{const wc=c1+1+Math.floor(rng()*(w-2));const gap=r1+Math.floor(rng()*h);
+   for(let r=r1;r<=r2;r++)if(r!==gap)g.cells[idx(g,r,wc)]=CELL.WALL;
+   divide(r1,c1,r2,wc-1);divide(r1,wc+1,r2,c2);}
+ }
+ divide(0,0,g.rows-1,g.cols-1);
+ if(start)g.cells[idx(g,start.r,start.c)]=CELL.EMPTY;
+ if(goal)g.cells[idx(g,goal.r,goal.c)]=CELL.EMPTY;
+ if(start&&goal)ensureSolvable(g,start,goal);
+ return g;
+}
+/* Later division walls can seal an earlier passage. Repair guarantee:
+   0-1 BFS (entering a wall costs 1) finds the route needing fewest wall
+   removals; carve exactly those. No-op when already solvable. */
+function ensureSolvable(g,start,goal){
+ const dist=new Map([[idx(g,start.r,start.c),0]]),came=new Map();
+ const deque=[idx(g,start.r,start.c)];
+ while(deque.length){
+  const k=deque.shift(),r=Math.floor(k/g.cols),c=k%g.cols;
+  if(r===goal.r&&c===goal.c)break;
+  for(const[dr,dc]of[[-1,0],[1,0],[0,-1],[0,1]]){
+   const nr=r+dr,nc=c+dc;if(!inBounds(g,nr,nc))continue;
+   const nk=idx(g,nr,nc),w=g.cells[nk]===CELL.WALL?1:0;
+   if(dist.get(k)+w<(dist.get(nk)===undefined?Infinity:dist.get(nk))){
+    dist.set(nk,dist.get(k)+w);came.set(nk,k);
+    if(w)deque.push(nk);else deque.unshift(nk);}}
+ }
+ let k=idx(g,goal.r,goal.c),carved=0;
+ while(k!==undefined&&k!==idx(g,start.r,start.c)){
+  if(g.cells[k]===CELL.WALL){g.cells[k]=CELL.EMPTY;carved++;}
+  k=came.get(k);}
+ return carved;
+}
+function randomObstacles(g,start,goal,density,rng){
+ rng=rng||Math.random;g.cells.fill(CELL.EMPTY);
+ for(let i=0;i<g.cells.length;i++)if(rng()<(density||0.28))g.cells[i]=CELL.WALL;
+ if(start)g.cells[idx(g,start.r,start.c)]=CELL.EMPTY;
+ if(goal)g.cells[idx(g,goal.r,goal.c)]=CELL.EMPTY;
+ return g;
+}
+/* ---------- state / UI ---------- */
+const state={grid:createGrid(),start:{r:12,c:4},goal:{r:12,c:35},tool:'wall',algorithm:'astar',
+ diagonal:false,speed:18,visited:[],path:[],animating:false,seed:5};
+const TOOLS={wall:'⬛ 畫牆',weight:'🟤 加權地形',erase:'🧽 橡皮擦',start:'🟢 起點',goal:'🔴 終點'};
+const $=id=>document.getElementById(id);
+const _ctxCache={};function ctxOf(id){if(id in _ctxCache)return _ctxCache[id];const c=$(id);let ctx=null;try{ctx=c?c.getContext('2d'):null;}catch(e){ctx=null;}return _ctxCache[id]=ctx;}
+function setStatus(t){if($('status'))$('status').textContent=t;}
+function draw(visitedUpTo,pathUpTo){
+ const ctx=ctxOf('board');if(!ctx)return;const c=$('board'),g=state.grid;
+ const cw=c.width/g.cols,ch=c.height/g.rows;
+ ctx.clearRect(0,0,c.width,c.height);
+ const vSet=new Set((visitedUpTo==null?state.visited:state.visited.slice(0,visitedUpTo)).map(p=>idx(g,p.r,p.c)));
+ const pSet=new Set((pathUpTo==null?state.path:state.path.slice(0,pathUpTo)).map(p=>idx(g,p.r,p.c)));
+ for(let r=0;r<g.rows;r++)for(let col=0;col<g.cols;col++){
+  const k=idx(g,r,col),x=col*cw,y=r*ch;let fill='#101828';
+  if(g.cells[k]===CELL.WALL)fill='#46557a';
+  else if(g.cells[k]===CELL.WEIGHT)fill='#6b4a2a';
+  if(vSet.has(k)&&g.cells[k]!==CELL.WALL)fill='#2b6cb0';
+  if(pSet.has(k))fill='#ffd166';
+  ctx.fillStyle=fill;ctx.fillRect(x+0.5,y+0.5,cw-1,ch-1);
+  if(g.cells[k]===CELL.WEIGHT&&!pSet.has(k)){ctx.fillStyle='#e8c39a';ctx.font=`${ch*0.55}px system-ui`;
+   ctx.textAlign='center';ctx.fillText('×5',x+cw/2,y+ch*0.72);}
+ }
+ const marker=(p,emoji)=>{ctx.font=`${ch*0.95}px system-ui`;ctx.textAlign='center';
+  ctx.fillText(emoji,p.c*cw+cw/2,p.r*ch+ch*0.82);};
+ marker(state.start,'🟢');marker(state.goal,'🔴');ctx.textAlign='left';
+}
+let animTimer=null;
+function stopAnim(){if(animTimer){clearInterval(animTimer);animTimer=null;}state.animating=false;}
+function runAnimated(){
+ stopAnim();
+ const res=runAlgorithm(state.algorithm,state.grid,state.start,state.goal,{diagonal:state.diagonal});
+ state.visited=res.visited;state.path=res.path;state.animating=true;
+ let i=0;const perTick=Math.max(1,Math.round(state.speed));
+ animTimer=setInterval(()=>{i+=perTick;
+  if(i<res.visited.length)draw(i,0);
+  else{draw(res.visited.length,Math.min(res.path.length,i-res.visited.length+perTick));
+   if(i>=res.visited.length+res.path.length){stopAnim();draw();}}
+ },16);
+ setStatus(res.found
+  ?`${ALGO_LABEL[res.algorithm]}：探索 ${res.visitedCount} 格，路徑 ${res.pathLength} 格，成本 ${res.cost.toFixed(2)}，耗時 ${res.timeMs.toFixed(1)} ms`
+  :`${ALGO_LABEL[res.algorithm]}：找不到路徑（探索了 ${res.visitedCount} 格）— 試著拆掉一些牆。`);
+ return res;
+}
+function runRace(){
+ stopAnim();
+ const results=race(state.grid,state.start,state.goal,{diagonal:state.diagonal});
+ const bestVisited=Math.min(...results.filter(r=>r.found).map(r=>r.visitedCount),Infinity);
+ const bestCost=Math.min(...results.filter(r=>r.found).map(r=>r.cost),Infinity);
+ const tb=$('raceBody');
+ if(tb)tb.innerHTML=results.map(r=>`<tr><td>${ALGO_LABEL[r.algorithm]}</td>
+  <td class="${r.found&&r.visitedCount===bestVisited?'win':''}">${r.visitedCount}</td>
+  <td>${r.found?r.pathLength:'—'}</td>
+  <td class="${r.found&&Math.abs(r.cost-bestCost)<1e-9?'win':''}">${r.found?r.cost.toFixed(2):'—'}</td>
+  <td>${r.timeMs.toFixed(2)}</td><td>${r.found?'✅':'❌'}</td></tr>`).join('');
+ const a=results[0];state.visited=a.visited;state.path=a.path;draw();
+ setStatus('🏁 競賽完成（地圖顯示 A* 的探索與路徑）。綠字＝該欄最佳。');
+ return results;
+}
+function paint(r,c){
+ const g=state.grid;if(!inBounds(g,r,c))return false;
+ const isStart=r===state.start.r&&c===state.start.c,isGoal=r===state.goal.r&&c===state.goal.c;
+ if(state.tool==='start'){if(isGoal)return false;state.start={r,c};g.cells[idx(g,r,c)]=CELL.EMPTY;}
+ else if(state.tool==='goal'){if(isStart)return false;state.goal={r,c};g.cells[idx(g,r,c)]=CELL.EMPTY;}
+ else if(isStart||isGoal)return false;
+ else if(state.tool==='wall')g.cells[idx(g,r,c)]=CELL.WALL;
+ else if(state.tool==='weight')g.cells[idx(g,r,c)]=CELL.WEIGHT;
+ else if(state.tool==='erase')g.cells[idx(g,r,c)]=CELL.EMPTY;
+ else return false;
+ draw();return true;
+}
+function cellFromEvent(e){
+ const c=$('board'),rect=c.getBoundingClientRect();
+ const x=(e.clientX-rect.left)/rect.width*c.width,y=(e.clientY-rect.top)/rect.height*c.height;
+ return{r:Math.floor(y/(c.height/state.grid.rows)),c:Math.floor(x/(c.width/state.grid.cols))};
+}
+function init(){
+ const tr=$('toolRow');
+ Object.keys(TOOLS).forEach(t=>{const b=document.createElement('button');b.textContent=TOOLS[t];b.dataset.t=t;
+  if(t===state.tool)b.classList.add('on');
+  b.addEventListener('click',()=>{state.tool=t;tr.querySelectorAll('button').forEach(x=>x.classList.toggle('on',x===b));});
+  tr.appendChild(b);});
+ const ar=$('algoRow');
+ ALGORITHMS.forEach(a=>{const b=document.createElement('button');b.textContent=ALGO_LABEL[a];b.dataset.a=a;
+  if(a===state.algorithm)b.classList.add('on');
+  b.addEventListener('click',()=>{state.algorithm=a;ar.querySelectorAll('button').forEach(x=>x.classList.toggle('on',x===b));});
+  ar.appendChild(b);});
+ $('chkDiag').addEventListener('change',e=>state.diagonal=e.target.checked);
+ $('rngSpeed').addEventListener('input',e=>{state.speed=+e.target.value;$('vSpeed').textContent=state.speed;});
+ $('btnRun').addEventListener('click',runAnimated);
+ $('btnRace').addEventListener('click',runRace);
+ $('btnMaze').addEventListener('click',()=>{stopAnim();state.seed=(state.seed*1103515245+12345)%100000;
+  generateMaze(state.grid,state.start,state.goal,mulberry32(state.seed));
+  state.visited=[];state.path=[];draw();setStatus('迷宮已生成（遞迴分割，每道牆都留有通道）。');});
+ $('btnRandom').addEventListener('click',()=>{stopAnim();state.seed=(state.seed*1103515245+12345)%100000;
+  randomObstacles(state.grid,state.start,state.goal,0.28,mulberry32(state.seed));
+  state.visited=[];state.path=[];draw();setStatus('隨機障礙已生成（不保證有路）。');});
+ $('btnClearPath').addEventListener('click',()=>{stopAnim();state.visited=[];state.path=[];draw();});
+ $('btnClear').addEventListener('click',()=>{stopAnim();state.grid.cells.fill(CELL.EMPTY);
+  state.visited=[];state.path=[];draw();setStatus('地圖已清空。');});
+ const board=$('board');let painting=false,dragging=null;
+ board.addEventListener('pointerdown',e=>{const{r,c}=cellFromEvent(e);
+  if(r===state.start.r&&c===state.start.c)dragging='start';
+  else if(r===state.goal.r&&c===state.goal.c)dragging='goal';
+  else{painting=true;paint(r,c);}
+  if(board.setPointerCapture)try{board.setPointerCapture(e.pointerId);}catch(err){}});
+ board.addEventListener('pointermove',e=>{if(!painting&&!dragging)return;const{r,c}=cellFromEvent(e);
+  if(dragging){const old=state.tool;state.tool=dragging;paint(r,c);state.tool=old;}
+  else paint(r,c);});
+ const end=()=>{painting=false;dragging=null;};
+ board.addEventListener('pointerup',end);board.addEventListener('pointercancel',end);
+ // starter scene: a wall with a gap + some weights
+ for(let r=2;r<22;r++)if(r!==12)state.grid.cells[idx(state.grid,r,20)]=CELL.WALL;
+ for(let r=6;r<18;r++)state.grid.cells[idx(state.grid,r,28)]=CELL.WEIGHT;
+ draw();
+}
+init(); // script is at end of body: DOM above is parsed
+window.__app={state,ROWS,COLS,WEIGHT_COST,CELL,ALGORITHMS,ALGO_LABEL,createGrid,neighbors,heuristic,makeHeap,
+ runAlgorithm,race,generateMaze,ensureSolvable,randomObstacles,pathCost,paint,runAnimated,runRace,draw,mulberry32,idx};
+</script></body></html>
